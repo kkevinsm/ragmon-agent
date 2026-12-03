@@ -137,15 +137,16 @@ def test_export_chat_markdown() -> None:
     assert "91.0%" in md
 
 
-def test_detect_provider_prefixes() -> None:
-    assert ai_engine.detect_provider("sk-ant-abc") == "anthropic"
-    assert ai_engine.detect_provider("xai-abc") == "xai"
-    assert ai_engine.detect_provider("sk-proj-abc") == "openai"
-    assert ai_engine.detect_provider("AIzaSy123") == "gemini"
-    assert ai_engine.detect_provider("sk-abc", explicit_provider="xai") == "xai"
+def test_resolve_api_key_gemini_and_cli_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert ai_engine.resolve_api_key() == ("", "gemini-cli")
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTest123")
+    assert ai_engine.resolve_api_key() == ("AIzaTest123", "gemini")
+    assert ai_engine.resolve_api_key("AIzaCustom") == ("AIzaCustom", "gemini")
 
 
-def test_generate_with_ai_failover_and_401(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_generate_with_ai_gemini_failover_and_401(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeResp:
         def __init__(self, status_code: int, body: dict | None = None, text: str = "") -> None:
             self.status_code = status_code
@@ -158,25 +159,29 @@ def test_generate_with_ai_failover_and_401(monkeypatch: pytest.MonkeyPatch) -> N
 
     calls: list[str] = []
 
-    def fake_openai(url, api_key, model, system_instruction, user_prompt, timeout_s):
+    def fake_gemini(api_key, model, system_instruction, user_prompt, timeout_s, json_output=False):
         calls.append(model)
-        if model == "gpt-4o-mini":
+        if model == "gemini-flash-latest":
             return FakeResp(429, text="rate limit")
-        return FakeResp(200, body={"choices": [{"message": {"content": "Halo Senpai!"}}]})
+        return FakeResp(
+            200,
+            body={"candidates": [{"content": {"parts": [{"text": "Halo Senpai!"}]}}]},
+        )
 
-    monkeypatch.setattr(ai_engine, "_call_openai_compatible", fake_openai)
-    text, prov, mod = ai_engine.generate_with_ai("sys", "user", api_key="sk-test")
+    monkeypatch.setattr(ai_engine, "resolve_gemini_models", lambda key: ["gemini-flash-latest", "gemini-flash-lite-latest"])
+    monkeypatch.setattr(ai_engine, "_call_gemini_rest", fake_gemini)
+    text, prov, mod = ai_engine.generate_with_ai("sys", "user", api_key="AIza-test")
     assert text == "Halo Senpai!"
-    assert prov == "openai"
-    assert mod == "gpt-4.1-mini"
-    assert calls == ["gpt-4o-mini", "gpt-4.1-mini"]
+    assert prov == "gemini"
+    assert mod == "gemini-flash-lite-latest"
+    assert calls == ["gemini-flash-latest", "gemini-flash-lite-latest"]
 
     def fake_401(*args, **kwargs):
         return FakeResp(401, text="invalid key")
 
-    monkeypatch.setattr(ai_engine, "_call_openai_compatible", fake_401)
+    monkeypatch.setattr(ai_engine, "_call_gemini_rest", fake_401)
     with pytest.raises(RuntimeError, match="tidak valid"):
-        ai_engine.generate_with_ai("sys", "user", api_key="sk-bad")
+        ai_engine.generate_with_ai("sys", "user", api_key="AIza-bad")
 
 
 def test_poll_run_output_waits_for_ended_at(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -285,7 +290,7 @@ def test_full_collection_bm25_rescue_and_score_threshold(tmp_path: Path) -> None
 def test_rewrite_search_query_with_history_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     called = False
 
-    def fake_gen(system_instruction, user_prompt, api_key=None, provider=None, timeout_s=25.0):
+    def fake_gen(system_instruction, user_prompt, api_key=None, timeout_s=25.0):
         nonlocal called
         called = True
         assert "Inngest" in user_prompt

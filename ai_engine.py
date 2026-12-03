@@ -10,47 +10,15 @@ _GEMINI_CACHE: dict[str, tuple[float, list[str]]] = {}
 _GEMINI_CACHE_TTL_S = 300.0
 _DEFAULT_GEMINI_MODELS = ["gemini-flash-latest", "gemini-flash-lite-latest"]
 
-PROVIDER_MODELS: dict[str, list[str]] = {
-    "openai": ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o"],
-    "anthropic": ["claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"],
-    "xai": ["grok-3-mini", "grok-2-latest"],
-}
 
-
-def detect_provider(api_key: str, explicit_provider: str | None = None) -> str:
-    """Mendeteksi provider AI dari prefix API key atau pilihan eksplisit."""
-    if explicit_provider and explicit_provider.strip():
-        return explicit_provider.strip().lower()
-    key = api_key.strip()
-    if key.startswith("sk-ant-"):
-        return "anthropic"
-    if key.startswith("xai-"):
-        return "xai"
-    if key.startswith("sk-"):
-        return "openai"
-    return "gemini"
-
-
-def resolve_api_key(custom_api_key: str | None = None, explicit_provider: str | None = None) -> tuple[str, str]:
-    """Mengambil API key dari argumen opsional atau environment variable server."""
+def resolve_api_key(custom_api_key: str | None = None) -> tuple[str, str]:
+    """Mengambil GEMINI_API_KEY opsional atau fallback ke Gemini CLI OAuth lokal."""
     if custom_api_key and custom_api_key.strip():
-        key = custom_api_key.strip()
-        return key, detect_provider(key, explicit_provider)
+        return custom_api_key.strip(), "gemini"
 
-    env_order = [
-        ("GEMINI_API_KEY", "gemini"),
-        ("OPENAI_API_KEY", "openai"),
-        ("ANTHROPIC_API_KEY", "anthropic"),
-        ("XAI_API_KEY", "xai"),
-    ]
-    if explicit_provider:
-        target = explicit_provider.strip().lower()
-        env_order.sort(key=lambda pair: 0 if pair[1] == target else 1)
-
-    for env_name, prov in env_order:
-        val = os.getenv(env_name, "").strip()
-        if val:
-            return val, prov
+    env_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if env_key:
+        return env_key, "gemini"
 
     return "", "gemini-cli"
 
@@ -87,55 +55,6 @@ def resolve_gemini_models(api_key: str) -> list[str]:
     return list(_DEFAULT_GEMINI_MODELS)
 
 
-def _call_openai_compatible(
-    url: str,
-    api_key: str,
-    model: str,
-    system_instruction: str,
-    user_prompt: str,
-    timeout_s: float,
-) -> requests.Response:
-    return requests.post(
-        url,
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json={
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system_instruction},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": 0.2,
-            "max_tokens": 1024,
-        },
-        timeout=timeout_s,
-    )
-
-
-def _call_anthropic(
-    api_key: str,
-    model: str,
-    system_instruction: str,
-    user_prompt: str,
-    timeout_s: float,
-) -> requests.Response:
-    return requests.post(
-        "https://api.anthropic.com/v1/messages",
-        headers={
-            "x-api-key": api_key,
-            "anthropic-version": "2023-06-01",
-            "Content-Type": "application/json",
-        },
-        json={
-            "model": model,
-            "system": system_instruction,
-            "messages": [{"role": "user", "content": user_prompt}],
-            "temperature": 0.2,
-            "max_tokens": 1024,
-        },
-        timeout=timeout_s,
-    )
-
-
 def _call_gemini_rest(
     api_key: str,
     model: str,
@@ -161,19 +80,14 @@ def _call_gemini_rest(
     )
 
 
-def _extract_response_text(provider: str, payload: dict) -> str:
-    if provider in {"openai", "xai"}:
-        return str(payload["choices"][0]["message"]["content"]).strip()
-    if provider == "anthropic":
-        parts = payload.get("content", [])
-        return "".join(p.get("text", "") for p in parts if p.get("type") == "text").strip()
+def _extract_gemini_text(payload: dict) -> str:
     candidates = payload.get("candidates", [])
     parts = candidates[0]["content"]["parts"]
     return "".join(p.get("text", "") for p in parts).strip()
 
 
 def call_gemini_cli(prompt: str) -> tuple[str, str, str]:
-    """Fallback ke Gemini CLI OAuth lokal saat tidak ada API key di server."""
+    """Fallback ke Gemini CLI OAuth lokal saat tidak ada GEMINI_API_KEY di server."""
     models_to_try: list[str] = []
     env_model = os.getenv("GEMINI_MODEL", "").strip()
     if env_model:
@@ -218,86 +132,50 @@ def generate_with_ai(
     system_instruction: str,
     user_prompt: str,
     api_key: str | None = None,
-    provider: str | None = None,
     preferred_model: str | None = None,
     timeout_s: float = 25.0,
     json_output: bool = False,
 ) -> tuple[str, str, str]:
-    """Menjalankan inferensi AI dengan auto-detect provider dan auto-failover model."""
-    resolved_key, resolved_provider = resolve_api_key(api_key, provider)
+    """Menjalankan inferensi Gemini (CLI OAuth lokal atau GEMINI_API_KEY dengan failover model)."""
+    resolved_key, resolved_provider = resolve_api_key(api_key)
     if not resolved_key or resolved_provider == "gemini-cli":
         combined_prompt = f"{system_instruction}\n\n{user_prompt}"
         return call_gemini_cli(combined_prompt)
 
-    if resolved_provider == "gemini":
-        candidates = resolve_gemini_models(resolved_key)
-    else:
-        candidates = list(PROVIDER_MODELS.get(resolved_provider, []))
-
+    candidates = resolve_gemini_models(resolved_key)
     if preferred_model and preferred_model.strip():
         pref = preferred_model.strip()
         candidates = [pref] + [m for m in candidates if m != pref]
 
-    last_error = "Tidak ada model kandidat yang tersedia."
+    last_error = "Tidak ada model Gemini kandidat yang tersedia."
     for model in candidates:
         try:
-            if resolved_provider == "openai":
-                resp = _call_openai_compatible(
-                    "https://api.openai.com/v1/chat/completions",
-                    resolved_key,
-                    model,
-                    system_instruction,
-                    user_prompt,
-                    timeout_s,
-                )
-            elif resolved_provider == "xai":
-                resp = _call_openai_compatible(
-                    "https://api.x.ai/v1/chat/completions",
-                    resolved_key,
-                    model,
-                    system_instruction,
-                    user_prompt,
-                    timeout_s,
-                )
-            elif resolved_provider == "anthropic":
-                resp = _call_anthropic(
-                    resolved_key,
-                    model,
-                    system_instruction,
-                    user_prompt,
-                    timeout_s,
-                )
-            else:
-                resp = _call_gemini_rest(
-                    resolved_key,
-                    model,
-                    system_instruction,
-                    user_prompt,
-                    timeout_s,
-                    json_output=json_output,
-                )
+            resp = _call_gemini_rest(
+                resolved_key,
+                model,
+                system_instruction,
+                user_prompt,
+                timeout_s,
+                json_output=json_output,
+            )
         except requests.RequestException as exc:
             last_error = str(exc)
             continue
 
         if resp.status_code in {401, 403}:
             raise RuntimeError(
-                f"API key untuk provider '{resolved_provider}' tidak valid atau ditolak (HTTP {resp.status_code})."
+                f"GEMINI_API_KEY tidak valid atau ditolak (HTTP {resp.status_code})."
             )
 
-        if resp.status_code in {404, 429, 500, 502, 503}:
+        if resp.status_code in {404, 429, 500, 502, 503} or not resp.ok:
             last_error = f"HTTP {resp.status_code} pada model {model}: {resp.text[:200]}"
             continue
 
-        if not resp.ok:
-            last_error = f"HTTP {resp.status_code} pada model {model}: {resp.text[:200]}"
-            continue
-
-        text = _extract_response_text(resolved_provider, resp.json())
+        text = _extract_gemini_text(resp.json())
         if text:
-            return text, resolved_provider, model
+            return text, "gemini", model
 
-    raise RuntimeError(f"Semua model untuk '{resolved_provider}' gagal ({last_error}).")
+    raise RuntimeError(f"Semua model Gemini gagal ({last_error}).")
 
 
 REWRITE_SYSTEM_INSTRUCTION = (
@@ -312,7 +190,6 @@ def rewrite_search_query(
     question: str,
     chat_history: list[dict],
     api_key: str | None = None,
-    provider: str | None = None,
 ) -> str:
     """Menulis ulang pertanyaan lanjutan menjadi kueri pencarian mandiri berbasis riwayat chat."""
     cleaned_question = question.strip()
@@ -328,7 +205,7 @@ def rewrite_search_query(
         return cleaned_question
 
     prompt = (
-        f"Riwayat Percakapan:\n" + "\n".join(recent) + "\n\n"
+        "Riwayat Percakapan:\n" + "\n".join(recent) + "\n\n"
         f"Pertanyaan Terbaru: {cleaned_question}\n\n"
         "Kueri Pencarian Mandiri:"
     )
@@ -337,7 +214,6 @@ def rewrite_search_query(
             system_instruction=REWRITE_SYSTEM_INSTRUCTION,
             user_prompt=prompt,
             api_key=api_key,
-            provider=provider,
             timeout_s=10.0,
         )
         candidate = rewritten.strip().strip('"').strip("'")

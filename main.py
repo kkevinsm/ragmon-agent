@@ -145,7 +145,6 @@ async def rag_query_pdf_ai(ctx: inngest.Context) -> dict:
         question: str,
         contexts: list[str],
         chat_history: list[dict],
-        provider: str | None,
         language: str = "id",
     ) -> dict[str, str]:
         if not contexts:
@@ -182,7 +181,6 @@ async def rag_query_pdf_ai(ctx: inngest.Context) -> dict:
         text, used_provider, used_model = generate_with_ai(
             system_instruction=SYSTEM_INSTRUCTION,
             user_prompt=user_prompt,
-            provider=provider,
         )
         return {"answer": text, "provider": used_provider, "model": used_model}
 
@@ -190,7 +188,6 @@ async def rag_query_pdf_ai(ctx: inngest.Context) -> dict:
     top_k = int(ctx.event.data.get("top_k", 5))
     chat_history = ctx.event.data.get("chat_history") or []
     source_filters = [str(s) for s in (ctx.event.data.get("source_filters") or [])]
-    provider = ctx.event.data.get("provider")
     language = str(ctx.event.data.get("language") or "id").lower()
     if language not in {"id", "en"}:
         language = "id"
@@ -201,7 +198,7 @@ async def rag_query_pdf_ai(ctx: inngest.Context) -> dict:
     if chat_history:
         search_query = await ctx.step.run(
             "rewrite-query",
-            lambda: rewrite_search_query(question, chat_history, provider=provider),
+            lambda: rewrite_search_query(question, chat_history),
         )
     else:
         search_query = question
@@ -218,7 +215,6 @@ async def rag_query_pdf_ai(ctx: inngest.Context) -> dict:
             question,
             search_res.contexts,
             chat_history,
-            provider,
             language,
         ),
     )
