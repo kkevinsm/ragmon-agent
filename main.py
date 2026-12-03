@@ -8,7 +8,7 @@ from fastapi import FastAPI
 import inngest
 import inngest.fast_api
 
-from ai_engine import generate_with_ai
+from ai_engine import generate_with_ai, rewrite_search_query
 from custom_types import (
     RAGChunkAndSrc,
     RAGEvidence,
@@ -120,13 +120,19 @@ async def rag_ingest_pdf(ctx: inngest.Context) -> dict:
     concurrency=[inngest.Concurrency(limit=3)],
 )
 async def rag_query_pdf_ai(ctx: inngest.Context) -> dict:
-    def _search(question: str, top_k: int, source_filters: list[str]) -> RAGSearchResult:
-        query_vec = embed_text([question])[0]
+    def _search(
+        search_query: str,
+        top_k: int,
+        source_filters: list[str],
+        score_threshold: float,
+    ) -> RAGSearchResult:
+        query_vec = embed_text([search_query])[0]
         found = QdrantStorage().search(
             query_vector=query_vec,
             top_k=top_k,
             source_filters=source_filters,
-            query_text=question,
+            query_text=search_query,
+            score_threshold=score_threshold,
         )
         evidences = [RAGEvidence(**item) for item in found.get("evidences", [])]
         return RAGSearchResult(
@@ -139,15 +145,19 @@ async def rag_query_pdf_ai(ctx: inngest.Context) -> dict:
         question: str,
         contexts: list[str],
         chat_history: list[dict],
-        custom_api_key: str | None,
         provider: str | None,
+        language: str = "id",
     ) -> dict[str, str]:
         if not contexts:
+            not_found_msg = (
+                "Sorry Senpai, I searched through all the indexed documents, "
+                "but couldn't find any matching information. Try uploading a document first or ask another topic!"
+                if language == "en"
+                else "Maaf ya Senpai, aku sudah cari di seluruh catatan dokumen, "
+                "tetapi belum ada informasi yang cocok. Coba unggah dokumen dulu atau tanyakan topik lain ya."
+            )
             return {
-                "answer": (
-                    "Maaf ya Senpai, aku sudah cari di seluruh catatan dokumen, "
-                    "tetapi belum ada informasi yang cocok. Coba unggah dokumen dulu atau tanyakan topik lain ya."
-                ),
+                "answer": not_found_msg,
                 "provider": "none",
                 "model": "none",
             }
@@ -157,9 +167,13 @@ async def rag_query_pdf_ai(ctx: inngest.Context) -> dict:
         for msg in chat_history[-6:]:
             role = "User" if msg.get("role") == "user" else "Mon-chan"
             history_lines.append(f"{role}: {msg.get('content', '')}")
-        history_block = "\n".join(history_lines) if history_lines else "(Belum ada riwayat)"
+        history_block = "\n".join(history_lines) if history_lines else (
+            "(No history yet)" if language == "en" else "(Belum ada riwayat)"
+        )
 
+        lang_label = "English" if language == "en" else "Indonesian (Bahasa Indonesia)"
         user_prompt = (
+            f"Preferred UI Language: {lang_label}\n\n"
             f"Riwayat Chat Terakhir:\n{history_block}\n\n"
             f"Konteks Dokumen:\n{context_block}\n\n"
             f"Pertanyaan Pengguna: {question}\n\n"
@@ -168,7 +182,6 @@ async def rag_query_pdf_ai(ctx: inngest.Context) -> dict:
         text, used_provider, used_model = generate_with_ai(
             system_instruction=SYSTEM_INSTRUCTION,
             user_prompt=user_prompt,
-            api_key=custom_api_key,
             provider=provider,
         )
         return {"answer": text, "provider": used_provider, "model": used_model}
@@ -177,18 +190,37 @@ async def rag_query_pdf_ai(ctx: inngest.Context) -> dict:
     top_k = int(ctx.event.data.get("top_k", 5))
     chat_history = ctx.event.data.get("chat_history") or []
     source_filters = [str(s) for s in (ctx.event.data.get("source_filters") or [])]
-    custom_api_key = ctx.event.data.get("custom_api_key")
     provider = ctx.event.data.get("provider")
+    language = str(ctx.event.data.get("language") or "id").lower()
+    if language not in {"id", "en"}:
+        language = "id"
+    score_threshold = float(
+        ctx.event.data.get("score_threshold", os.getenv("RAG_SCORE_THRESHOLD", "0.25"))
+    )
+
+    if chat_history:
+        search_query = await ctx.step.run(
+            "rewrite-query",
+            lambda: rewrite_search_query(question, chat_history, provider=provider),
+        )
+    else:
+        search_query = question
 
     search_res = await ctx.step.run(
         "embed-and-search",
-        lambda: _search(question, top_k, source_filters),
+        lambda: _search(search_query, top_k, source_filters, score_threshold),
         output_type=RAGSearchResult,
     )
 
     gen_res = await ctx.step.run(
         "generate-answer",
-        lambda: _generate(question, search_res.contexts, chat_history, custom_api_key, provider),
+        lambda: _generate(
+            question,
+            search_res.contexts,
+            chat_history,
+            provider,
+            language,
+        ),
     )
 
     result = RAGQueryResult(

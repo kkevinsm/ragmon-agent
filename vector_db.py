@@ -11,6 +11,7 @@ from qdrant_client.models import (
     FieldCondition,
     Filter,
     FilterSelector,
+    HasIdCondition,
     MatchAny,
     MatchValue,
     PointStruct,
@@ -105,12 +106,36 @@ class QdrantStorage:
         ]
         self.client.upsert(collection_name=self.collection, points=points)
 
+    def _scroll_points(
+        self,
+        query_filter: Filter | None,
+        max_points: int = 2000,
+    ) -> list:
+        """Mengambil seluruh point yang cocok dengan filter untuk BM25 full-collection."""
+        collected: list = []
+        next_offset = None
+        while len(collected) < max_points:
+            batch_limit = min(200, max_points - len(collected))
+            records, next_offset = self.client.scroll(
+                collection_name=self.collection,
+                scroll_filter=query_filter,
+                limit=batch_limit,
+                offset=next_offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            collected.extend(records)
+            if next_offset is None or not records:
+                break
+        return collected
+
     def search(
         self,
         query_vector: list[float],
         top_k: int = 5,
         source_filters: list[str] | None = None,
         query_text: str = "",
+        score_threshold: float = 0.0,
     ) -> dict:
         query_filter = None
         cleaned_filters = [s for s in (source_filters or []) if s]
@@ -128,35 +153,103 @@ class QdrantStorage:
             limit=candidate_limit,
         )
 
-        candidates: list[dict] = []
+        candidates_by_id: dict[str, dict] = {}
         for point in response.points:
             payload = point.payload or {}
             child_text = payload.get("text", "")
+            if not child_text:
+                continue
             parent_text = payload.get("parent_text") or child_text
             source = payload.get("source", "")
             page_label = str(payload.get("page_label", "") or "")
-            if child_text:
-                semantic_score = max(0.0, min(1.0, float(point.score or 0.0)))
-                candidates.append(
-                    {
+            semantic_score = max(0.0, min(1.0, float(point.score or 0.0)))
+            candidates_by_id[str(point.id)] = {
+                "id": point.id,
+                "source": source,
+                "match_text": child_text,
+                "text": parent_text,
+                "page_label": page_label,
+                "semantic_score": semantic_score,
+                "keyword_score": 0.0,
+            }
+
+        # True hybrid retrieval: hitung BM25 di seluruh koleksi terfilter agar istilah eksak
+        # yang tidak masuk top-K dense vector tetap ikut tertangkap.
+        if query_text.strip():
+            all_records = self._scroll_points(query_filter)
+            bm25_records = []
+            bm25_texts: list[str] = []
+            for rec in all_records:
+                payload = rec.payload or {}
+                child_text = payload.get("text", "")
+                if child_text:
+                    bm25_records.append(rec)
+                    bm25_texts.append(child_text)
+
+            bm25_scores = _compute_bm25_scores(query_text, bm25_texts)
+            ranked_bm25 = sorted(
+                (
+                    (rec, score)
+                    for rec, score in zip(bm25_records, bm25_scores)
+                    if score > 0.0
+                ),
+                key=lambda pair: pair[1],
+                reverse=True,
+            )
+
+            missing_ids = []
+            bm25_by_id: dict[str, float] = {}
+            for rec, kw_score in ranked_bm25[:candidate_limit]:
+                rec_id_str = str(rec.id)
+                bm25_by_id[rec_id_str] = kw_score
+                if rec_id_str not in candidates_by_id:
+                    missing_ids.append(rec.id)
+
+            if missing_ids:
+                id_filter = Filter(must=[HasIdCondition(has_id=missing_ids)])
+                rescued_resp = self.client.query_points(
+                    collection_name=self.collection,
+                    query=query_vector,
+                    query_filter=id_filter,
+                    with_payload=True,
+                    limit=len(missing_ids),
+                )
+                for point in rescued_resp.points:
+                    payload = point.payload or {}
+                    child_text = payload.get("text", "")
+                    if not child_text:
+                        continue
+                    parent_text = payload.get("parent_text") or child_text
+                    source = payload.get("source", "")
+                    page_label = str(payload.get("page_label", "") or "")
+                    semantic_score = max(0.0, min(1.0, float(point.score or 0.0)))
+                    candidates_by_id[str(point.id)] = {
+                        "id": point.id,
                         "source": source,
                         "match_text": child_text,
                         "text": parent_text,
                         "page_label": page_label,
                         "semantic_score": semantic_score,
+                        "keyword_score": 0.0,
                     }
-                )
 
-        bm25_scores = _compute_bm25_scores(query_text, [c["match_text"] for c in candidates])
-        has_kw = any(s > 0.0 for s in bm25_scores)
+            for rec_id_str, kw_score in bm25_by_id.items():
+                if rec_id_str in candidates_by_id:
+                    candidates_by_id[rec_id_str]["keyword_score"] = kw_score
 
-        for idx, cand in enumerate(candidates):
-            kw = bm25_scores[idx]
+        candidates = list(candidates_by_id.values())
+        has_kw = any(c["keyword_score"] > 0.0 for c in candidates)
+
+        for cand in candidates:
+            kw = cand["keyword_score"]
             sem = cand["semantic_score"]
             hybrid = (0.70 * sem + 0.30 * kw) if has_kw else sem
             cand["keyword_score"] = round(kw, 4)
             cand["semantic_score"] = round(sem, 4)
             cand["score"] = round(hybrid, 4)
+
+        if score_threshold > 0.0:
+            candidates = [c for c in candidates if c["score"] >= score_threshold]
 
         candidates.sort(key=lambda item: item["score"], reverse=True)
 

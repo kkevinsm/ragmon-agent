@@ -235,3 +235,104 @@ def test_parent_child_chunking_splits_long_text(tmp_path: Path) -> None:
     assert used_ocr is False
     assert len(items) > 1
     assert all(len(it["parent_text"]) >= len(it["text"]) for it in items)
+
+
+def test_full_collection_bm25_rescue_and_score_threshold(tmp_path: Path) -> None:
+    from qdrant_client import QdrantClient
+    from qdrant_client.models import Distance, VectorParams
+
+    storage = QdrantStorage.__new__(QdrantStorage)
+    storage.client = QdrantClient(path=str(tmp_path / "qdrant_bm25"))
+    storage.collection = "documents_bm25_test"
+    storage.client.create_collection(
+        collection_name=storage.collection,
+        vectors_config=VectorParams(size=384, distance=Distance.COSINE),
+    )
+
+    # Buat 25 vektor filler dengan kemiripan sedang (cos ~ 0.30 terhadap query_vec)
+    # agar mendominasi top-20 dense search, dan 1 dokumen target dengan kemiripan rendah (cos ~ 0.10)
+    # namun memiliki kata kunci persis ZXQ_7788.
+    query_vec = [1.0] + [0.0] * 383
+    filler_vec = [0.3, (1.0 - 0.3**2) ** 0.5] + [0.0] * 382
+    target_vec = [0.1, 0.0, (1.0 - 0.1**2) ** 0.5] + [0.0] * 381
+    ids = [str(uuid.uuid4()) for _ in range(26)]
+    vectors = [filler_vec] * 25 + [target_vec]
+    payloads = [
+        {"source": "filler.txt", "text": f"Catatan umum bagian {i}", "parent_text": f"Catatan umum bagian {i}", "page_label": ""}
+        for i in range(25)
+    ] + [
+        {
+            "source": "target.txt",
+            "text": "Kode khusus ZXQ_7788 wajib dicantumkan pada lampiran.",
+            "parent_text": "Kode khusus ZXQ_7788 wajib dicantumkan pada lampiran.",
+            "page_label": "5",
+        }
+    ]
+    storage.upsert(ids=ids, vectors=vectors, payloads=payloads)
+
+    # Dense top-20 hanya berisi filler.txt, namun BM25 full-collection harus menyelamatkan target.txt.
+    res = storage.search(query_vec, top_k=2, query_text="ZXQ_7788")
+    sources_found = [ev["source"] for ev in res["evidences"]]
+    assert "target.txt" in sources_found
+
+    # Score threshold tinggi harus menyaring hasil yang tidak relevan
+    empty_res = storage.search(query_vec, top_k=2, query_text="ZXQ_7788", score_threshold=0.99)
+    assert empty_res["contexts"] == []
+    assert empty_res["sources"] == []
+    assert empty_res["evidences"] == []
+
+
+def test_rewrite_search_query_with_history_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    called = False
+
+    def fake_gen(system_instruction, user_prompt, api_key=None, provider=None, timeout_s=25.0):
+        nonlocal called
+        called = True
+        assert "Inngest" in user_prompt
+        return "Apa fungsi Inngest di arsitektur RAGMON?", "openai", "gpt-4o-mini"
+
+    monkeypatch.setattr(ai_engine, "generate_with_ai", fake_gen)
+
+    # Tanpa riwayat -> tidak memanggil LLM
+    assert ai_engine.rewrite_search_query("Apa itu RAGMON?", []) == "Apa itu RAGMON?"
+    assert called is False
+
+    # Dengan riwayat -> menulis ulang kueri
+    history = [
+        {"role": "user", "content": "Jelaskan komponen Inngest di RAGMON."},
+        {"role": "assistant", "content": "Inngest menangani orkestrasi event."},
+    ]
+    rewritten = ai_engine.rewrite_search_query("Apa fungsinya?", history)
+    assert called is True
+    assert rewritten == "Apa fungsi Inngest di arsitektur RAGMON?"
+
+    # Jika LLM gagal -> fallback aman ke pertanyaan asli
+    def fail_gen(*args, **kwargs):
+        raise RuntimeError("timeout")
+
+    monkeypatch.setattr(ai_engine, "generate_with_ai", fail_gen)
+    assert ai_engine.rewrite_search_query("Apa fungsinya?", history) == "Apa fungsinya?"
+
+
+def test_i18n_keys_parity_and_english_export() -> None:
+    import i18n
+
+    assert set(i18n.TRANSLATIONS["id"].keys()) == set(i18n.TRANSLATIONS["en"].keys())
+    assert "Upload" in i18n.t("initial_greeting", "en")
+    assert "Upload" in i18n.t("initial_greeting", "id")
+
+    md_en = _export_chat_markdown(
+        [
+            {"role": "user", "content": "What is the main point?", "sources": []},
+            {
+                "role": "assistant",
+                "content": "It uses Inngest.",
+                "sources": ["guide.pdf"],
+                "evidences": [{"source": "guide.pdf", "page_label": "3", "score": 0.91, "text": "Inngest handles retries."}],
+            },
+        ],
+        lang="en",
+    )
+    assert "**Sources:**" in md_en
+    assert "**Citation Evidence:**" in md_en
+    assert "`guide.pdf` (p. 3)" in md_en

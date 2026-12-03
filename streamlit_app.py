@@ -10,9 +10,8 @@ from dotenv import load_dotenv
 import inngest
 import requests
 import streamlit as st
-from streamlit_js_eval import streamlit_js_eval
 
-from ai_engine import detect_provider
+from i18n import SUPPORTED_LANGS, t
 from vector_db import QdrantStorage
 
 load_dotenv()
@@ -162,7 +161,6 @@ h1, h2, h3, h4, .ragmon-title, .ragmon-tag, .source-chip, .stButton > button {
     border-radius: 0px !important;
     box-shadow: 3px 3px 0px var(--px-shadow);
 }
-}
 [class*="st-key-msg-"] {
     gap: 0.3rem !important;
     margin-bottom: 0.45rem;
@@ -243,8 +241,10 @@ h1, h2, h3, h4, .ragmon-title, .ragmon-tag, .source-chip, .stButton > button {
     border-radius: 0px;
     background: #ef4444;
 }
-.stButton > button {
-    min-height: 44px;
+.stButton > button,
+.stDownloadButton > button,
+[data-testid="stBaseButton-secondary"] {
+    min-height: 42px;
     cursor: pointer !important;
     background-color: var(--px-card) !important;
     border: 2px solid var(--px-border) !important;
@@ -254,20 +254,26 @@ h1, h2, h3, h4, .ragmon-title, .ragmon-tag, .source-chip, .stButton > button {
     box-shadow: 3px 3px 0px var(--px-shadow) !important;
     transition: transform 0.1s steps(2), background-color 0.1s steps(2) !important;
 }
-.stButton > button:hover {
+.stButton > button:hover,
+.stDownloadButton > button:hover,
+[data-testid="stBaseButton-secondary"]:hover {
     border-color: var(--px-accent) !important;
     background-color: rgba(219, 76, 143, 0.16) !important;
     transform: translate(-1px, -1px);
 }
-.stButton > button:active {
+.stButton > button:active,
+.stDownloadButton > button:active,
+[data-testid="stBaseButton-secondary"]:active {
     transform: translate(2px, 2px);
     box-shadow: 1px 1px 0px var(--px-shadow) !important;
 }
-.stButton > button:disabled {
+.stButton > button:disabled,
+.stDownloadButton > button:disabled {
     cursor: not-allowed !important;
     opacity: 0.55;
 }
-.stButton > button:focus-visible {
+.stButton > button:focus-visible,
+.stDownloadButton > button:focus-visible {
     outline: 2px solid var(--px-accent) !important;
     outline-offset: 2px !important;
 }
@@ -292,9 +298,6 @@ h1, h2, h3, h4, .ragmon-title, .ragmon-tag, .source-chip, .stButton > button {
 [data-testid="stBottomBlockContainer"] {
     background: transparent !important;
     border-top: none !important;
-}
-div[data-testid="stElementContainer"]:has(iframe[title*="streamlit_js_eval"]) {
-    display: none !important;
 }
 /* Pertahankan fill solid bawaan stChatInput agar teks di belakang kotak input tidak tembus */
 [data-testid="stChatInput"] {
@@ -329,14 +332,21 @@ div[data-testid="stElementContainer"]:has(iframe[title*="streamlit_js_eval"]) {
 }
 </style>"""
 
-INITIAL_GREETING = {
-    "role": "assistant",
-    "content": (
-        "Yahallo, Senpai~! Aku **Mon-chan**, asisten PDF pribadimu di **RAGMON**. "
-        "Upload file PDF di sidebar kiri dulu ya, lalu tanyakan apa saja tentang isinya supaya kubantu carikan jawabannya."
-    ),
-    "sources": [],
-}
+def _current_lang() -> str:
+    lang = st.session_state.get("lang", "id")
+    return lang if lang in SUPPORTED_LANGS else "id"
+
+
+def _tr(key: str, **kwargs: object) -> str:
+    return t(key, _current_lang(), **kwargs)
+
+
+def _initial_greeting(lang: str | None = None) -> dict:
+    return {
+        "role": "assistant",
+        "content": t("initial_greeting", lang or _current_lang()),
+        "sources": [],
+    }
 
 
 def _get_inngest_client() -> inngest.Inngest:
@@ -413,19 +423,19 @@ def _load_indexed_doc_stats() -> list[dict]:
 
 @st.dialog("Preview Dokumen")
 def _open_preview_dialog(source_id: str, chunk_count: int) -> None:
-    st.markdown(f"**`{source_id}`** · Total: **{chunk_count} chunks**")
+    st.markdown(_tr("preview_total", source_id=source_id, chunk_count=chunk_count))
     try:
         excerpts = QdrantStorage().preview_source(source_id, limit=3)
     except Exception as exc:
-        st.error(f"Gagal memuat preview: {exc}")
+        st.error(_tr("preview_error", exc=exc))
         return
     if not excerpts:
-        st.info("Tidak ada cuplikan teks yang tersedia untuk dokumen ini.")
+        st.info(_tr("preview_empty"))
         return
     for idx, ex in enumerate(excerpts, start=1):
         page_label = ex.get("page_label", "")
-        page_tag = f" (Hal. {page_label})" if page_label else ""
-        st.markdown(f"**Cuplikan #{idx}{page_tag}**")
+        page_tag = f" ({_tr('page_abbr')} {page_label})" if page_label else ""
+        st.markdown(_tr("preview_excerpt", idx=idx, page_tag=page_tag))
         st.caption(ex.get("text", ""))
         if idx < len(excerpts):
             st.divider()
@@ -452,18 +462,25 @@ def _render_sources(sources: list[str]) -> None:
 def _render_evidences(evidences: list[dict]) -> None:
     if not evidences:
         return
-    with st.expander(f"Lihat Bukti Kutipan ({len(evidences)} potongan)"):
+    with st.expander(_tr("evidence_expander", count=len(evidences))):
         for idx, ev in enumerate(evidences, start=1):
-            src = ev.get("source", "Dokumen")
+            src = ev.get("source", _tr("doc_fallback"))
             page_label = str(ev.get("page_label", "") or "").strip()
-            page_tag = f" (Hal. {page_label})" if page_label else ""
+            page_tag = f" ({_tr('page_abbr')} {page_label})" if page_label else ""
             score_pct = round(float(ev.get("score", 0.0)) * 100, 1)
             sem_pct = round(float(ev.get("semantic_score", 0.0)) * 100, 1)
             kw_pct = round(float(ev.get("keyword_score", 0.0)) * 100, 1)
             excerpt = str(ev.get("text", "")).strip()
             st.markdown(
-                f"**#{idx} `{src}`{page_tag}** | Skor Hybrid: **{score_pct}%** "
-                f"(Semantik: {sem_pct}%, Kata Kunci: {kw_pct}%)"
+                _tr(
+                    "evidence_header",
+                    idx=idx,
+                    src=src,
+                    page_tag=page_tag,
+                    score_pct=score_pct,
+                    sem_pct=sem_pct,
+                    kw_pct=kw_pct,
+                )
             )
             st.caption(excerpt)
             if idx < len(evidences):
@@ -497,18 +514,20 @@ def _copy_to_clipboard(text: str) -> None:
     # pbcopy menyalin ke clipboard mesin server; aplikasi ini berjalan lokal di macOS yang sama dengan browser.
     try:
         subprocess.run(["pbcopy"], input=text, text=True, check=True)
-        st.toast("Teks disalin ke clipboard")
+        st.toast(_tr("copied_toast"))
     except Exception:
-        st.toast("Gagal menyalin teks ke clipboard")
+        st.toast(_tr("copy_failed_toast"))
 
 
-def _export_chat_markdown(messages: list[dict]) -> str:
+def _export_chat_markdown(messages: list[dict], lang: str = "id") -> str:
     """Mengubah riwayat percakapan beserta sumber dan bukti kutipan menjadi dokumen Markdown."""
     lines = [
-        "# RAGMON Chat Export",
-        f"_Diekspor pada {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}_",
+        t("export_title", lang),
+        t("export_date", lang, timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
         "",
     ]
+    page_abbr = t("page_abbr", lang)
+    doc_fallback = t("doc_fallback", lang)
     for msg in messages:
         speaker = "User" if msg.get("role") == "user" else "Mon-chan"
         lines.append(f"## {speaker}")
@@ -516,15 +535,15 @@ def _export_chat_markdown(messages: list[dict]) -> str:
         sources = msg.get("sources") or []
         if sources:
             lines.append("")
-            lines.append("**Sumber:** " + ", ".join(f"`{s}`" for s in sources))
+            lines.append(t("export_sources", lang) + ", ".join(f"`{s}`" for s in sources))
         evidences = msg.get("evidences") or []
         if evidences:
             lines.append("")
-            lines.append("**Bukti Kutipan:**")
+            lines.append(t("export_evidences", lang))
             for idx, ev in enumerate(evidences, start=1):
-                src = ev.get("source", "Dokumen")
+                src = ev.get("source", doc_fallback)
                 page_label = str(ev.get("page_label", "") or "").strip()
-                page_tag = f" (Hal. {page_label})" if page_label else ""
+                page_tag = f" ({page_abbr} {page_label})" if page_label else ""
                 score_pct = round(float(ev.get("score", 0.0)) * 100, 1)
                 excerpt = str(ev.get("text", "")).strip().replace("\n", " ")
                 lines.append(f"- **#{idx} `{src}`{page_tag} ({score_pct}%)**: {excerpt}")
@@ -537,7 +556,7 @@ def _query_monchan(
     top_k: int,
     history_slice: list[dict],
     source_filters: list[str] | None = None,
-    custom_api_key: str = "",
+    language: str = "id",
 ) -> tuple[str, list[str], list[dict], str, str]:
     history_payload = [{"role": m["role"], "content": m["content"]} for m in history_slice]
     event_id = _send_event(
@@ -547,7 +566,7 @@ def _query_monchan(
             "top_k": top_k,
             "chat_history": history_payload,
             "source_filters": source_filters or [],
-            "custom_api_key": custom_api_key,
+            "language": language,
         },
     )
     output = _poll_run_output(event_id, timeout_s=180.0)
@@ -561,72 +580,18 @@ def _query_monchan(
     return answer, sources, evidences, provider, model
 
 
-@st.dialog("Pengaturan API Key (BYOK)")
-def _open_byok_dialog() -> None:
-    st.caption(
-        "Masukkan API Key milikmu sendiri (opsional). Jika dikosongkan, RAGMON memakai "
-        "API key di `.env` atau Gemini CLI OAuth lokal."
-    )
-    key_input = st.text_input(
-        "API Key",
-        value=st.session_state.get("custom_api_key", ""),
-        type="password",
-        placeholder="AIza... / sk-... / sk-ant-... / xai-...",
-    )
-    detected = detect_provider(key_input) if key_input.strip() else None
-
-    providers_meta = [
-        ("gemini", "Google Gemini", "AIza", "https://aistudio.google.com/apikey"),
-        ("openai", "OpenAI", "sk-", "https://platform.openai.com/api-keys"),
-        ("anthropic", "Anthropic Claude", "sk-ant-", "https://console.anthropic.com/settings/keys"),
-        ("xai", "xAI Grok", "xai-", "https://console.x.ai"),
-    ]
-    c1, c2 = st.columns(2)
-    for idx, (pid, label, prefix, url) in enumerate(providers_meta):
-        target_col = c1 if idx % 2 == 0 else c2
-        active = detected == pid
-        border_col = "var(--px-accent)" if active else "var(--px-border)"
-        bg_col = "rgba(219, 76, 143, 0.16)" if active else "var(--background-color)"
-        badge = " [AKTIF]" if active else ""
-        with target_col:
-            st.markdown(
-                f"<div style='border:2px solid {border_col};background:{bg_col};padding:0.45rem 0.6rem;margin-bottom:0.45rem;'>"
-                f"<strong>{label}{badge}</strong><br/>"
-                f"<span style='font-size:0.78rem;'>Prefix: <code>{prefix}</code> · "
-                f"<a href='{url}' target='_blank'>Buat Key</a></span></div>",
-                unsafe_allow_html=True,
-            )
-
-    b_save, b_del = st.columns(2)
-    with b_save:
-        if st.button("Simpan Key", icon=":material/save:", use_container_width=True):
-            cleaned_key = key_input.strip()
-            st.session_state.custom_api_key = cleaned_key
-            st.session_state.ls_pending_op = ("set", cleaned_key) if cleaned_key else ("remove", "")
-            st.session_state.ls_op_seq += 1
-            st.toast("API Key disimpan di browser (localStorage)")
-            st.rerun()
-    with b_del:
-        if st.button("Hapus Key", icon=":material/delete_outline:", use_container_width=True):
-            st.session_state.custom_api_key = ""
-            st.session_state.ls_pending_op = ("remove", "")
-            st.session_state.ls_op_seq += 1
-            st.toast("API Key dihapus dari browser")
-            st.rerun()
-
-
 def _render_user_message(idx: int, content: str) -> None:
     with st.container(key=f"msg-user-{idx}"):
         with st.chat_message("user", avatar=":material/person:"):
             if st.session_state.editing_idx == idx:
                 edited = st.text_area(
-                    "Edit pertanyaan",
+                    _tr("edit_label"),
                     value=content,
                     key=f"edit-input-{idx}",
                     label_visibility="collapsed",
                 )
                 with st.container(horizontal=True, gap="small"):
-                    if st.button("Kirim Ulang", icon=":material/send:", key=f"save-edit-{idx}"):
+                    if st.button(_tr("resend_btn"), icon=":material/send:", key=f"save-edit-{idx}"):
                         cleaned = edited.strip()
                         if cleaned:
                             _save_undo_snapshot()
@@ -635,7 +600,7 @@ def _render_user_message(idx: int, content: str) -> None:
                             st.session_state.editing_idx = None
                             st.session_state.pending_query = cleaned
                             st.rerun()
-                    if st.button("Batal", icon=":material/close:", key=f"cancel-edit-{idx}"):
+                    if st.button(_tr("cancel_btn"), icon=":material/close:", key=f"cancel-edit-{idx}"):
                         st.session_state.editing_idx = None
                         st.rerun()
             else:
@@ -643,12 +608,12 @@ def _render_user_message(idx: int, content: str) -> None:
 
         if st.session_state.editing_idx != idx:
             with st.container(key=f"act-user-{idx}", horizontal=True, horizontal_alignment="right", gap="small"):
-                if st.button("", icon=":material/delete_outline:", key=f"del-{idx}", help="Hapus"):
+                if st.button("", icon=":material/delete_outline:", key=f"del-{idx}", help=_tr("delete_msg_help")):
                     _delete_message(idx)
                     st.rerun()
-                if st.button("", icon=":material/content_copy:", key=f"copy-{idx}", help="Copy"):
+                if st.button("", icon=":material/content_copy:", key=f"copy-{idx}", help=_tr("copy_msg_help")):
                     _copy_to_clipboard(content)
-                if st.button("", icon=":material/edit:", key=f"edit-{idx}", help="Edit perintah"):
+                if st.button("", icon=":material/edit:", key=f"edit-{idx}", help=_tr("edit_msg_help")):
                     st.session_state.editing_idx = idx
                     st.rerun()
 
@@ -675,10 +640,10 @@ def _render_bot_message(
 
         if idx > 0:
             with st.container(key=f"act-bot-{idx}", horizontal=True, horizontal_alignment="left", gap="small"):
-                if st.button("", icon=":material/delete_outline:", key=f"del-{idx}", help="Hapus"):
+                if st.button("", icon=":material/delete_outline:", key=f"del-{idx}", help=_tr("delete_msg_help")):
                     _delete_message(idx)
                     st.rerun()
-                if st.button("", icon=":material/content_copy:", key=f"copy-{idx}", help="Copy"):
+                if st.button("", icon=":material/content_copy:", key=f"copy-{idx}", help=_tr("copy_msg_help")):
                     _copy_to_clipboard(content)
 
 
@@ -689,8 +654,10 @@ st.set_page_config(
 )
 st.markdown(APP_CSS, unsafe_allow_html=True)
 
+if "lang" not in st.session_state:
+    st.session_state.lang = "id"
 if "messages" not in st.session_state:
-    st.session_state.messages = [dict(INITIAL_GREETING)]
+    st.session_state.messages = [_initial_greeting()]
 if "undo_stack" not in st.session_state:
     st.session_state.undo_stack = []
 if "editing_idx" not in st.session_state:
@@ -699,61 +666,49 @@ if "pending_query" not in st.session_state:
     st.session_state.pending_query = None
 if "last_ingested_doc" not in st.session_state:
     st.session_state.last_ingested_doc = None
-if "custom_api_key" not in st.session_state:
-    st.session_state.custom_api_key = ""
-if "ls_loaded" not in st.session_state:
-    st.session_state.ls_loaded = False
-if "ls_pending_op" not in st.session_state:
-    st.session_state.ls_pending_op = None
-if "ls_op_seq" not in st.session_state:
-    st.session_state.ls_op_seq = 0
-
-if not st.session_state.ls_loaded:
-    stored_key = streamlit_js_eval(
-        js_expressions="localStorage.getItem('ragmon_api_key') || ''",
-        key="ls_load_api_key",
-    )
-    if stored_key is not None:
-        st.session_state.ls_loaded = True
-        if str(stored_key).strip() and not st.session_state.custom_api_key:
-            st.session_state.custom_api_key = str(stored_key).strip()
-
-if st.session_state.ls_pending_op is not None:
-    op, val = st.session_state.ls_pending_op
-    if op == "set":
-        expr = f"localStorage.setItem('ragmon_api_key', {json.dumps(val)})"
-    else:
-        expr = "localStorage.removeItem('ragmon_api_key')"
-    streamlit_js_eval(js_expressions=expr, key=f"ls_write_{st.session_state.ls_op_seq}")
-    st.session_state.ls_pending_op = None
 
 with st.sidebar:
-    st.markdown("#### :material/tune: RAGMON Control Panel")
+    st.markdown(_tr("sidebar_title"))
 
-    has_key = bool(st.session_state.custom_api_key.strip())
-    key_label = (
-        f"API Key: {detect_provider(st.session_state.custom_api_key).upper()}"
-        if has_key
-        else "Set API Key (BYOK)"
+    selected_lang = st.radio(
+        _tr("language_label"),
+        options=list(SUPPORTED_LANGS),
+        index=SUPPORTED_LANGS.index(_current_lang()),
+        format_func=lambda code: "Indonesia (ID)" if code == "id" else "English (EN)",
+        horizontal=True,
     )
-    if st.button(key_label, icon=":material/key:", use_container_width=True):
-        _open_byok_dialog()
+    if selected_lang != st.session_state.lang:
+        prev_lang = st.session_state.lang
+        st.session_state.lang = selected_lang
+        if (
+            len(st.session_state.messages) == 1
+            and st.session_state.messages[0].get("role") == "assistant"
+            and st.session_state.messages[0].get("content")
+            in {t("initial_greeting", prev_lang), t("cleared_greeting", prev_lang)}
+        ):
+            key = (
+                "cleared_greeting"
+                if st.session_state.messages[0].get("content") == t("cleared_greeting", prev_lang)
+                else "initial_greeting"
+            )
+            st.session_state.messages[0]["content"] = t(key, selected_lang)
+        st.rerun()
 
-    st.markdown("**:material/description: Upload Dokumen Baru**")
+    st.markdown(_tr("upload_header"))
     uploaded_file = st.file_uploader(
-        "Pilih file (.pdf, .txt, .md, .docx)",
+        _tr("upload_label"),
         type=["pdf", "txt", "md", "docx"],
     )
     enable_ocr = st.checkbox(
-        "Aktifkan OCR untuk PDF hasil scan",
+        _tr("enable_ocr"),
         value=False,
-        help="Jalankan Tesseract OCR otomatis jika PDF tidak memiliki layer teks.",
+        help=_tr("enable_ocr_help"),
     )
     if uploaded_file is not None:
-        if st.button("Proses & Indeks Dokumen", icon=":material/upload_file:", use_container_width=True):
+        if st.button(_tr("process_index_btn"), icon=":material/upload_file:", use_container_width=True):
             save_path = UPLOAD_DIR / uploaded_file.name
             save_path.write_bytes(uploaded_file.getbuffer())
-            with st.spinner("Mon-chan sedang memotong dan mengindeks dokumen kamu..."):
+            with st.spinner(_tr("indexing_spinner")):
                 try:
                     event_id = _send_event(
                         "rag/ingest_pdf",
@@ -767,25 +722,23 @@ with st.sidebar:
                     ingested = int(output.get("ingested", 0))
                     used_ocr = bool(output.get("used_ocr", False))
                     if ingested == 0:
-                        st.warning(
-                            f"Tidak ada teks yang bisa diekstrak dari `{uploaded_file.name}` "
-                            "(kemungkinan PDF hasil scan/gambar atau file kosong). "
-                            "Aktifkan opsi OCR di atas lalu proses ulang."
-                        )
+                        st.warning(_tr("ingest_empty_warn", filename=uploaded_file.name))
                     else:
                         st.session_state.last_ingested_doc = uploaded_file.name
                         via = " via OCR" if used_ocr else ""
-                        st.success(f"Yatta~! `{uploaded_file.name}` berhasil diindeks{via} ({ingested} chunks).")
+                        st.success(
+                            _tr("ingest_success", filename=uploaded_file.name, via=via, ingested=ingested)
+                        )
                 except Exception as exc:
-                    st.error(f"Gagal memproses dokumen: {exc}")
+                    st.error(_tr("ingest_error", exc=exc))
 
     st.divider()
 
-    col_title, col_btn = st.columns([3, 1])
+    col_title, col_btn = st.columns([4, 1], vertical_alignment="center")
     with col_title:
-        st.markdown("**:material/library_books: Dokumen Terindeks**")
+        st.markdown(_tr("indexed_docs_header"))
     with col_btn:
-        if st.button("", icon=":material/refresh:", help="Refresh daftar dokumen"):
+        if st.button("", icon=":material/refresh:", help=_tr("refresh_docs_help"), use_container_width=True):
             st.rerun()
 
     doc_stats = _load_indexed_doc_stats()
@@ -794,38 +747,55 @@ with st.sidebar:
         for doc_idx, item in enumerate(doc_stats):
             doc_name = item["source"]
             chunk_count = item["chunks"]
-            with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            with st.container(key=f"doc-card-{doc_idx}"):
                 st.markdown(
-                    f"<div class='pdf-item' style='flex:1;margin-bottom:0;'>"
+                    f"<div class='pdf-item'>"
                     f"{doc_name}<br/><span style='font-size:0.74rem;opacity:0.78;'>{chunk_count} chunks</span></div>",
                     unsafe_allow_html=True,
                 )
-                if st.button("", icon=":material/visibility:", key=f"preview-doc-{doc_idx}", help=f"Preview {doc_name}"):
-                    _open_preview_dialog(doc_name, chunk_count)
-                if st.button("", icon=":material/delete_outline:", key=f"del-doc-{doc_idx}", help=f"Hapus {doc_name}"):
-                    try:
-                        _delete_indexed_doc(doc_name)
-                        st.toast(f"Dokumen {doc_name} dihapus")
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Gagal menghapus {doc_name}: {exc}")
+                c_prev, c_del = st.columns(2, gap="small")
+                with c_prev:
+                    if st.button(
+                        _tr("preview_btn"),
+                        icon=":material/visibility:",
+                        key=f"preview-doc-{doc_idx}",
+                        help=_tr("preview_help", doc_name=doc_name),
+                        use_container_width=True,
+                    ):
+                        _open_preview_dialog(doc_name, chunk_count)
+                with c_del:
+                    if st.button(
+                        _tr("delete_btn"),
+                        icon=":material/delete_outline:",
+                        key=f"del-doc-{doc_idx}",
+                        help=_tr("delete_help", doc_name=doc_name),
+                        use_container_width=True,
+                    ):
+                        try:
+                            _delete_indexed_doc(doc_name)
+                            st.toast(_tr("doc_deleted", doc_name=doc_name))
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(_tr("doc_delete_error", doc_name=doc_name, exc=exc))
+            if doc_idx < len(doc_stats) - 1:
+                st.markdown("<div style='height:0.35rem;'></div>", unsafe_allow_html=True)
     else:
-        st.caption("Belum ada dokumen yang terindeks, Senpai~")
+        st.caption(_tr("no_docs_caption"))
 
     st.divider()
 
-    st.markdown("**:material/settings: Pengaturan**")
+    st.markdown(_tr("settings_header"))
     source_filters = st.multiselect(
-        "Filter sumber jawaban",
+        _tr("source_filter_label"),
         options=indexed_docs,
         key="source_filters",
-        placeholder="Cari di semua dokumen",
-        help="Kosongkan untuk mencari di semua dokumen, atau pilih satu atau beberapa dokumen saja.",
+        placeholder=_tr("source_filter_placeholder"),
+        help=_tr("source_filter_help"),
     )
-    top_k = st.slider("Jumlah konteks (top_k)", min_value=1, max_value=10, value=5)
+    top_k = st.slider(_tr("top_k_label"), min_value=1, max_value=10, value=5)
 
     if st.button(
-        "Undo Aksi Terakhir",
+        _tr("undo_btn"),
         icon=":material/undo:",
         use_container_width=True,
         disabled=len(st.session_state.undo_stack) == 0,
@@ -834,20 +804,20 @@ with st.sidebar:
         st.rerun()
 
     st.download_button(
-        "Export Catatan (.md)",
-        data=_export_chat_markdown(st.session_state.messages),
+        _tr("export_btn"),
+        data=_export_chat_markdown(st.session_state.messages, lang=_current_lang()),
         file_name=f"ragmon-chat-{datetime.now().strftime('%Y%m%d-%H%M')}.md",
         mime="text/markdown",
         icon=":material/download:",
         use_container_width=True,
     )
 
-    if st.button("Hapus Riwayat Chat", icon=":material/delete_sweep:", use_container_width=True):
+    if st.button(_tr("clear_chat_btn"), icon=":material/delete_sweep:", use_container_width=True):
         _save_undo_snapshot()
         st.session_state.messages = [
             {
                 "role": "assistant",
-                "content": "Riwayat chat sudah kubersihkan, Senpai~. Yuk mulai diskusi baru lagi.",
+                "content": _tr("cleared_greeting"),
                 "sources": [],
             }
         ]
@@ -856,10 +826,10 @@ with st.sidebar:
 
     st.divider()
 
-    st.markdown("**:material/monitoring: Status Service**")
+    st.markdown(_tr("service_status_header"))
     for svc_name, is_up in _get_services_status():
         dot_cls = "status-dot-on" if is_up else "status-dot-off"
-        label = "Online" if is_up else "Offline"
+        label = _tr("online") if is_up else _tr("offline")
         st.markdown(
             f"<div class='status-row'><span>{svc_name}</span>"
             f"<span class='status-pill'><span class='{dot_cls}' aria-hidden='true'></span>{label}</span></div>",
@@ -867,9 +837,9 @@ with st.sidebar:
         )
 
 st.markdown(
-    """<div class="ragmon-hero">
-<div class="ragmon-title">RAGMON: Chat bareng <span class="ragmon-accent">Mon-chan</span></div>
-<p class="ragmon-sub">Tanya jawab dokumen PDF dengan orkestrasi event-driven dan sitasi sumber otomatis.</p>
+    f"""<div class="ragmon-hero">
+<div class="ragmon-title">{_tr("hero_title")}</div>
+<p class="ragmon-sub">{_tr("hero_sub")}</p>
 <div class="ragmon-meta">
 <span class="ragmon-tag">Inngest Orchestration</span>
 <span class="ragmon-tag">Qdrant Vector DB</span>
@@ -902,14 +872,14 @@ if st.session_state.pending_query:
             if not avatar.startswith(":material/"):
                 st.image(avatar, width=44)
             with st.chat_message("assistant"):
-                with st.spinner("Mon-chan sedang membaca catatan PDF untuk Senpai..."):
+                with st.spinner(_tr("thinking_spinner")):
                     try:
                         answer, sources, evidences, provider, model = _query_monchan(
                             query_text,
                             top_k,
                             st.session_state.messages[:-1],
                             source_filters,
-                            st.session_state.custom_api_key,
+                            language=_current_lang(),
                         )
                         st.session_state.messages.append(
                             {
@@ -925,7 +895,7 @@ if st.session_state.pending_query:
                         st.session_state.messages.append(
                             {
                                 "role": "assistant",
-                                "content": f"Ada error saat memproses pertanyaan: `{exc}`",
+                                "content": _tr("query_error", exc=exc),
                                 "sources": [],
                                 "evidences": [],
                             }
@@ -933,11 +903,11 @@ if st.session_state.pending_query:
     st.rerun()
 
 if indexed_docs:
-    target_label = st.session_state.last_ingested_doc or "dokumen terindeks"
+    target_label = st.session_state.last_ingested_doc or _tr("indexed_docs_fallback")
     quick_prompts = [
-        f"Ringkas {target_label} ini",
-        "Apa poin utamanya?",
-        "Buat daftar istilah penting",
+        _tr("quick_summarize", target=target_label),
+        _tr("quick_key_points"),
+        _tr("quick_glossary"),
     ]
     with st.container(horizontal=True, gap="small"):
         for q_idx, qp in enumerate(quick_prompts):
@@ -948,7 +918,7 @@ if indexed_docs:
                 st.session_state.last_ingested_doc = None
                 st.rerun()
 
-if prompt := st.chat_input("Tanya sesuatu ke Mon-chan tentang PDF kamu..."):
+if prompt := st.chat_input(_tr("chat_input_placeholder")):
     _save_undo_snapshot()
     st.session_state.messages.append({"role": "user", "content": prompt, "sources": []})
     st.session_state.pending_query = prompt

@@ -32,7 +32,7 @@ def detect_provider(api_key: str, explicit_provider: str | None = None) -> str:
 
 
 def resolve_api_key(custom_api_key: str | None = None, explicit_provider: str | None = None) -> tuple[str, str]:
-    """Mengambil API key dari input BYOK atau fallback ke environment variable server."""
+    """Mengambil API key dari argumen opsional atau environment variable server."""
     if custom_api_key and custom_api_key.strip():
         key = custom_api_key.strip()
         return key, detect_provider(key, explicit_provider)
@@ -173,7 +173,7 @@ def _extract_response_text(provider: str, payload: dict) -> str:
 
 
 def call_gemini_cli(prompt: str) -> tuple[str, str, str]:
-    """Fallback ke Gemini CLI OAuth lokal saat tidak ada API key BYOK/server."""
+    """Fallback ke Gemini CLI OAuth lokal saat tidak ada API key di server."""
     models_to_try: list[str] = []
     env_model = os.getenv("GEMINI_MODEL", "").strip()
     if env_model:
@@ -298,3 +298,49 @@ def generate_with_ai(
             return text, resolved_provider, model
 
     raise RuntimeError(f"Semua model untuk '{resolved_provider}' gagal ({last_error}).")
+
+
+REWRITE_SYSTEM_INSTRUCTION = (
+    "Kamu adalah asisten query-rewriting untuk sistem pencarian dokumen (RAG). "
+    "Tugasmu mengubah pertanyaan lanjutan pengguna menjadi satu kueri pencarian mandiri yang jelas "
+    "berdasarkan riwayat percakapan terakhir. Pertahankan kata kunci spesifik, kode, nama, dan bahasa asli pengguna. "
+    "Balas HANYA dengan teks kueri pencarian akhir tanpa penjelasan atau tanda kutip."
+)
+
+
+def rewrite_search_query(
+    question: str,
+    chat_history: list[dict],
+    api_key: str | None = None,
+    provider: str | None = None,
+) -> str:
+    """Menulis ulang pertanyaan lanjutan menjadi kueri pencarian mandiri berbasis riwayat chat."""
+    cleaned_question = question.strip()
+    if not cleaned_question or not chat_history:
+        return cleaned_question or question
+
+    recent = [
+        f"{'User' if m.get('role') == 'user' else 'Assistant'}: {str(m.get('content', '')).strip()}"
+        for m in chat_history[-4:]
+        if str(m.get("content", "")).strip()
+    ]
+    if not recent:
+        return cleaned_question
+
+    prompt = (
+        f"Riwayat Percakapan:\n" + "\n".join(recent) + "\n\n"
+        f"Pertanyaan Terbaru: {cleaned_question}\n\n"
+        "Kueri Pencarian Mandiri:"
+    )
+    try:
+        rewritten, _, _ = generate_with_ai(
+            system_instruction=REWRITE_SYSTEM_INSTRUCTION,
+            user_prompt=prompt,
+            api_key=api_key,
+            provider=provider,
+            timeout_s=10.0,
+        )
+        candidate = rewritten.strip().strip('"').strip("'")
+        return candidate if candidate else cleaned_question
+    except Exception:
+        return cleaned_question
