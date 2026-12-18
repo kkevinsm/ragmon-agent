@@ -1,9 +1,9 @@
 [project]
 name = "ragmon"
 version = "0.1.0"
-description = "Production-Ready PDF RAG AI Agent with Inngest, Qdrant, FastAPI, Gemini CLI OAuth, and Streamlit"
+description = "Event-driven RAG agent for PDF/DOCX Q&A (portfolio project)"
 authors = [
-    { name = "Kkevinsm", email = "karashii866@gmail.com" }
+    { name = "Kkevinsm" }
 ]
 requires-python = ">=3.11,<3.13"
 dependencies = [

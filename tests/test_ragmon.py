@@ -341,3 +341,43 @@ def test_i18n_keys_parity_and_english_export() -> None:
     assert "**Sources:**" in md_en
     assert "**Citation Evidence:**" in md_en
     assert "`guide.pdf` (p. 3)" in md_en
+
+
+def test_eval_compute_retrieval_metrics() -> None:
+    from eval.run_eval import compute_retrieval_metrics
+
+    synthetic_records = [
+        # Hit di rank 1
+        {
+            "source_id": "docA.pdf",
+            "gold_pages": ["2"],
+            "evidences": [
+                {"source": "docA.pdf", "page_label": "2"},
+                {"source": "docA.pdf", "page_label": "3"},
+            ],
+        },
+        # Hit di rank 3 (sumber sama tapi halaman salah di rank 1, sumber beda di rank 2)
+        {
+            "source_id": "docB.pdf",
+            "gold_pages": ["4", "5"],
+            "evidences": [
+                {"source": "docB.pdf", "page_label": "1"},
+                {"source": "docA.pdf", "page_label": "4"},
+                {"source": "docB.pdf", "page_label": "5"},
+            ],
+        },
+        # Miss (tidak ada yang cocok)
+        {
+            "source_id": "docC.pdf",
+            "gold_pages": ["1"],
+            "evidences": [
+                {"source": "docA.pdf", "page_label": "1"},
+            ],
+        },
+    ]
+    metrics = compute_retrieval_metrics(synthetic_records)
+    assert metrics["count"] == 3
+    assert metrics["hit@1"] == pytest.approx(1 / 3)
+    assert metrics["hit@3"] == pytest.approx(2 / 3)
+    assert metrics["hit@5"] == pytest.approx(2 / 3)
+    assert metrics["mrr@5"] == pytest.approx((1.0 + 1 / 3 + 0.0) / 3)

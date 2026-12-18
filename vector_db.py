@@ -3,6 +3,7 @@ import math
 import os
 from pathlib import Path
 import re
+from typing import Literal
 
 from dotenv import load_dotenv
 from qdrant_client import QdrantClient
@@ -136,6 +137,7 @@ class QdrantStorage:
         source_filters: list[str] | None = None,
         query_text: str = "",
         score_threshold: float = 0.0,
+        mode: Literal["hybrid", "vector"] = "hybrid",
     ) -> dict:
         query_filter = None
         cleaned_filters = [s for s in (source_filters or []) if s]
@@ -175,7 +177,7 @@ class QdrantStorage:
 
         # True hybrid retrieval: hitung BM25 di seluruh koleksi terfilter agar istilah eksak
         # yang tidak masuk top-K dense vector tetap ikut tertangkap.
-        if query_text.strip():
+        if mode == "hybrid" and query_text.strip():
             all_records = self._scroll_points(query_filter)
             bm25_records = []
             bm25_texts: list[str] = []

@@ -11,4 +11,6 @@ __pycache__/
 # Local Data & Storage
 uploads/
 qdrant_storage/
+eval/docs/
+*.pdf
 .DS_Store
